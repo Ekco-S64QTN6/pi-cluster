@@ -19,7 +19,7 @@ SIZES = [8, 1_000, 64_000, 1_000_000, 8_000_000]
 def ping_pong(other, size):
     """Seconds for one message one way, the quickest of several rounds."""
     ball, best = np.zeros(size, np.uint8), 1e9
-    rounds = 200 if size <= 1000 else 20 if size <= 64_000 else 5
+    rounds = 200 if size <= 1000 else 20 if size <= 64_000 else 5 if size <= 1_000_000 else 1
     for _ in range(5):
         began = time.perf_counter()
         for _ in range(rounds):

@@ -64,6 +64,22 @@ cp cluster.example.conf cluster.conf      # names, addresses, your account
 
 Nothing but parts yet? Start with [building](docs/build.md) and [setting up](docs/setup.md); there are scripts that write the cards.
 
+## If you, or your AI agent, are about to build one
+
+What we'd have liked to know on the first day:
+
+1. **Check the power before anything else.** `vcgencmd get_throttled` has to say `0x0` under load. One bad USB cable cost us a fifth of the
+   cluster's speed, and nothing reported an error.
+2. **Use the one-thread OpenBLAS** (`libopenblas0-serial`), or set `OPENBLAS_NUM_THREADS=1`. Otherwise every MPI process starts four threads and
+   they fight over the cores.
+3. **The network is the slow part,** not the processor. A message to another board takes as long as 600,000 calculations. Give each core big pieces of work
+   and let them talk rarely.
+4. **Hand out work, don't divide it.** Equal shares wait for the slowest core. `./cluster farm` also survives a board that dies; MPI doesn't.
+5. **Tie each address to a board's MAC address,** and write every card from the same image and one settings file. A dead card is then a quick swap.
+6. **Keep the cluster away from your home network** if anything on it runs by itself. [`firewall.nft`](setup/firewall.nft) does that, and is tested.
+
+Agents: [`CLAUDE.md`](CLAUDE.md) has the layout, the rules and the checks. Everything is set in `cluster.conf`, and `./cluster --help` lists every command.
+
 ## The programs
 
 | | Shows |

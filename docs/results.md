@@ -38,6 +38,7 @@ One core does 2.4 billion calculations a second (double precision, multiplying m
 | Boards | Size | Score |
 |:--|--:|--:|
 | Three Pi 3B, 12 cores | 13,416 | **9.50 GFLOPS** |
+| The same, a problem too big for the memory | 14,720 | 7.64 GFLOPS |
 | The same, with one bad power cable | 13,400 | 7.73 GFLOPS |
 | Four Pi 3s, [somebody else's](https://magazine.raspberrypi.com/articles/benchmarking-raspberry-pi-cluster) | | 3.46 GFLOPS |
 
@@ -46,7 +47,8 @@ been **25th in the world**, right behind two machines at Los Alamos and ahead of
 computer there was in 1985, could do [1.9 at its very best](https://en.wikipedia.org/wiki/Cray-2). By 2006 the fastest was
 [30,000 times](https://top500.org/lists/top500/2006/11/highlights/) as fast as these three boards.
 
-Three things made the difference: OpenBLAS for one thread per process, a problem that fills about half the memory, and all cores in one
+Three things made the difference: OpenBLAS for one thread per process, a problem that fills about half the memory (a tenth
+more equations, and two of the boards began to swap: a fifth slower), and all cores in one
 row (`1x12`), which suits a slow network.
 
 ## Heat
