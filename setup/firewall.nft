@@ -1,0 +1,30 @@
+#!/usr/sbin/nft -f
+# For a cluster behind this computer: the boards may reach the internet, but not this computer and nothing
+# else at your home. A table of its own, so whatever firewall you have stays as it is.
+#
+#   sudo nft -f setup/firewall.nft                  try it; it is gone after a restart
+#   sudo nft delete table inet pi_cluster           take it away again
+#
+# To keep it, include this file from /etc/nftables.conf. docs/setup.md says what else is needed when your
+# own firewall refuses everything it doesn't know.
+
+define CLUSTER = "eth0"         # PORT in cluster.conf: the network port that leads to the switch
+
+table inet pi_cluster
+delete table inet pi_cluster
+table inet pi_cluster {
+    chain input {
+        type filter hook input priority filter - 5; policy accept;
+        iifname != $CLUSTER accept
+        ct state established,related accept         # answers to what this computer asked
+        udp dport { 53, 67 } accept                 # an address, and looking up names
+        tcp dport 53 accept
+        drop
+    }
+    chain forward {
+        type filter hook forward priority filter - 5; policy accept;
+        iifname != $CLUSTER accept
+        meta nfproto ipv6 drop
+        ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10 } drop
+    }
+}

@@ -1,0 +1,327 @@
+#!/usr/bin/env python3
+"""Drives a small cluster of Raspberry Pis from your own computer. Everything goes over SSH.
+
+    ./cluster status                  heat, speed, power, load and memory of every board (--watch: again and again)
+    ./cluster all uptime              one command on every board; `./cluster workers …` leaves out the ones kept apart
+    ./cluster run pi.py               a parallel program from programs/, on all workers (--boards 1: on fewer)
+    ./cluster farm …                  a pile of separate jobs, shared out (./cluster farm --help)
+
+    ./cluster setup [board …]         set up a fresh board, or bring one up to date (--no-update: skip the updates)
+    ./cluster burn-in [20m]           full load on every board for an hour, or as long as you say; then `burn-in result`
+    ./cluster linpack [size]          the supercomputer benchmark: your score in GFLOPS
+    ./cluster blink node2             which one is it? Its green light blinks for 20 seconds
+    ./cluster lights work             the green lights show how busy the boards are (beat: a heartbeat; normal: card access)
+    ./cluster restart [board …]       restart boards
+    ./cluster off [board …]           shut down, the head last because it holds the shared folder
+
+Boards go by their names or nicknames from cluster.conf.
+"""
+import os
+import re
+import shlex
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "tools"))
+import farm  # noqa: E402
+from boards import SSH, Board, Conf, ConfError, load  # noqa: E402
+
+READ = ("head -1 /proc/stat; sleep 0.5; head -1 /proc/stat; cat /proc/uptime /sys/class/thermal/thermal_zone0/temp; "
+        "grep -E '^Mem(Total|Available):' /proc/meminfo; vcgencmd get_throttled; vcgencmd measure_clock arm; "
+        "df --output=avail -BM / | tail -1")
+LIGHTS = {"work": "cpu", "beat": "heartbeat", "normal": "mmc0"}
+LED = "/sys/class/leds/ACT/trigger"
+
+
+def everywhere(boards: "list[Board]", what) -> list:
+    with ThreadPoolExecutor(max(1, len(boards))) as pool:
+        return list(pool.map(what, boards))
+
+
+# ── status ───────────────────────────────────────────────────────────────────
+
+def power(bits: int) -> str:
+    """vcgencmd get_throttled in words. The low bits are now, the high ones since the board started."""
+    now = [w for b, w in ((0x1, "TOO LITTLE POWER"), (0x4, "SLOWED DOWN"), (0x8, "HOT")) if bits & b]
+    if now:
+        return ", ".join(now)
+    was = [w for b, w in ((0x10000, "power dipped"), (0x40000, "was slowed down"), (0x80000, "got hot")) if bits & b]
+    return ", ".join(was) + " earlier" if was else "good"
+
+
+def reading(text: str) -> dict:
+    """READ's output as numbers."""
+    out, ticks, mem = {}, [], {}
+    for line in text.splitlines():
+        w = line.split()
+        if line.startswith("cpu "):
+            t = [int(x) for x in w[1:9]]
+            ticks.append((sum(t) - t[3] - t[4], sum(t)))               # idle and waiting are not work
+        elif line.startswith("Mem"):
+            mem[w[0]] = int(w[1]) // 1024
+        elif line.startswith("throttled="):
+            out["power"] = int(line.split("=")[1], 16)
+        elif line.startswith("frequency("):
+            out["mhz"] = round(int(line.split("=")[1]) / 1e6)
+        elif len(w) == 1 and w[0].endswith("M"):
+            out["card"] = int(w[0][:-1]) / 1024
+        elif len(w) == 2:
+            out["up"] = float(w[0])
+        elif len(w) == 1 and w[0].isdigit():
+            out["temp"] = int(w[0]) / 1000
+    if len(ticks) == 2 and ticks[1][1] > ticks[0][1]:
+        out["cpu"] = 100 * (ticks[1][0] - ticks[0][0]) / (ticks[1][1] - ticks[0][1])
+    out["mem"] = mem.get("MemAvailable:", 0)
+    return out
+
+
+def ago(seconds: float) -> str:
+    d, h, m = int(seconds // 86400), int(seconds // 3600 % 24), int(seconds // 60 % 60)
+    return f"{d} d {h} h" if d else f"{h} h {m} min" if h else f"{m} min"
+
+
+def status(conf: Conf) -> int:
+    def look(b: Board):
+        try:
+            got = b.run(READ, timeout=12)
+        except subprocess.TimeoutExpired:
+            return b, None, "does not answer"
+        if got.returncode == 255:
+            why = (got.stderr.strip().splitlines() or ["does not answer"])[-1]
+            return b, None, "answers, but your key is not let in (ssh-add?)" if "denied" in why.lower() else "does not answer"
+        return b, reading(got.stdout), ""
+    rows = everywhere(conf.boards, look)
+    wide = max(len(b.label) for b in conf.boards)
+    print(f"{'':{wide}}   heat    speed      busy   free memory   free card   up for        power")
+    for b, r, why in rows:
+        if r is None:
+            print(f"{b.label:{wide}}   {why}")
+            continue
+        print(f"{b.label:{wide}}  {r.get('temp', 0):5.1f} °C  {r.get('mhz', 0):4d} MHz  {r.get('cpu', 0):4.0f}%  {r['mem']:7d} MB   "
+              f"{r.get('card', 0):6.0f} GB   {ago(r.get('up', 0)):<12}  {power(r.get('power', 0))}")
+    return 0 if all(r for _, r, _ in rows) else 1
+
+
+# ── one command everywhere ───────────────────────────────────────────────────
+
+def on_all(boards: "list[Board]", command: str, stdin: "str | None" = None) -> int:
+    """Runs it on every board at the same time; each line comes with the board's name as it is printed."""
+    wide, lock = max(len(b.label) for b in boards), threading.Lock()
+
+    def one(b: Board) -> int:
+        p = subprocess.Popen([*b.ssh(), command], stdin=subprocess.PIPE if stdin else subprocess.DEVNULL,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace")
+        if stdin:
+            try:
+                p.stdin.write(stdin)
+                p.stdin.close()
+            except BrokenPipeError:
+                pass
+        for line in p.stdout:
+            with lock:
+                print(f"{b.label:>{wide}} | {line.rstrip()}", flush=True)
+        if p.wait():
+            with lock:
+                print(f"{b.label:>{wide}} | " + ("does not answer" if p.returncode == 255 else f"ended with {p.returncode}"), flush=True)
+        return p.returncode
+    return 1 if any(everywhere(boards, one)) else 0
+
+
+# ── parallel programs ────────────────────────────────────────────────────────
+
+def sync(conf: Conf) -> None:
+    """The programs in the shared folder become the ones here, so every worker runs the same."""
+    h = conf.head
+    made = h.run(f"mkdir -p {shlex.quote(conf.shared)}/programs {shlex.quote(conf.shared)}/out")
+    if made.returncode:
+        raise ConfError(f"{h.label} has no shared folder: {made.stderr.strip() or 'it does not answer'}. Has ./cluster setup run?")
+    subprocess.run(["rsync", "-rlt", "--delete", "--exclude=__pycache__", "-e", shlex.join([*SSH, "-o", f"HostKeyAlias={h.name}"]),
+                    f"{ROOT}/programs/", f"{h.login}@{h.address}:{conf.shared}/programs/"], check=True)
+
+
+def fetch(conf: Conf, since: float) -> None:
+    """What the program made comes here."""
+    h, there = conf.head, f"{conf.shared}/out"
+    new = h.run(f"cd {shlex.quote(there)} && find . -type f -newermt @{since:.0f} -printf '%P\\n'").stdout.split("\n")[:-1]
+    if new:
+        (ROOT / "out").mkdir(exist_ok=True)
+        subprocess.run(["rsync", "-rt", "--files-from=-", "-e", shlex.join([*SSH, "-o", f"HostKeyAlias={h.name}"]),
+                        f"{h.login}@{h.address}:{there}/", f"{ROOT}/out/"], input="\n".join(new), text=True, check=True)
+        for name in sorted(new)[:4]:
+            print(f"-> {ROOT / 'out' / name}")
+        if len(new) > 4:
+            print(f"   and {len(new) - 4} more")
+
+
+def run(conf: Conf, argv: "list[str]") -> int:
+    count, each = len(conf.workers), conf.cores
+    while argv and argv[0] in ("--boards", "--cores"):
+        try:
+            n = int(argv[1])
+        except (IndexError, ValueError):
+            raise ConfError(f"{argv[0]} wants a number") from None
+        if argv[0] == "--boards":
+            count = n
+        else:
+            each = n
+        argv = argv[2:]
+    if not argv:
+        print("Which one?")
+        for p in sorted((ROOT / "programs").glob("*.py")):
+            first = re.search(r'"""(.+?)(?:\n|""")', p.read_text())
+            if "mpi4py" in p.read_text():
+                print(f"  {p.name:<16} {first[1] if first else ''}")
+        print("election.py is started another way, because it has to survive a dead board: its first lines say how.")
+        return 2
+    if not 1 <= count <= len(conf.workers) or each < 1:
+        raise ConfError(f"there are {len(conf.workers)} workers with {conf.cores} cores each")
+    if not (ROOT / "programs" / argv[0]).is_file():
+        raise ConfError(f"no program {argv[0]} in programs/")
+    sync(conf)
+    hosts = ",".join(f"{b.name}:{each}" for b in conf.workers[:count])
+    command = (f"cd {shlex.quote(conf.shared)}/programs && CLUSTER_OUT={shlex.quote(conf.shared)}/out OPENBLAS_NUM_THREADS=1 "
+               f"mpirun -x CLUSTER_OUT -x OPENBLAS_NUM_THREADS --host {hosts} -n {count * each} python3 {shlex.join(argv)}")
+    began = float(conf.head.run("date +%s").stdout or 0)                # the board's own clock
+    terminal = ["-t"] if sys.stdin.isatty() else []                     # so Ctrl+C stops it over there
+    code = subprocess.run([*conf.head.ssh(*terminal), command], check=False).returncode
+    fetch(conf, began)
+    return code
+
+
+def linpack(conf: Conf, argv: "list[str]") -> int:
+    h, boards = conf.head, len(conf.workers)
+    cores, folder = boards * conf.cores, f"{shlex.quote(conf.shared)}/linpack"
+    if argv and not argv[0].isdigit():
+        raise ConfError("the size is a number, such as 13400")
+    size = int(argv[0]) if argv else int((boards * 480e6 / 8) ** 0.5 // 8 * 8)      # about half the memory of 1 GB boards
+    if h.run(f"test -x {folder}/xhpl").returncode:
+        print("Building it first, about two minutes...")
+        if h.run(f"SHARED={shlex.quote(conf.shared)} bash -s", input=(ROOT / "setup/build-linpack.sh").read_text(), capture_output=False).returncode:
+            return 1
+    settings = subprocess.run([sys.executable, str(ROOT / "setup/linpack-settings.py"), str(size), "128", f"1x{cores}"],
+                              capture_output=True, text=True, check=True).stdout
+    h.run(f"cat > {folder}/HPL.dat", input=settings)
+    print(f"{size:,} equations with {size:,} unknowns on {cores} cores. Three or four minutes...", flush=True)
+    hosts = ",".join(f"{b.name}:{conf.cores}" for b in conf.workers)
+    got = h.run(f"cd {folder} && OPENBLAS_NUM_THREADS=1 mpirun -x OPENBLAS_NUM_THREADS --host {hosts} -n {cores} ./xhpl")
+    score = re.search(r"^WR\S+\s+\d+\s+\d+\s+\d+\s+\d+\s+([\d.]+)\s+(\S+)", got.stdout, re.M)
+    if not score or "PASSED" not in got.stdout:
+        print((got.stdout + got.stderr)[-1500:])
+        print("No valid result: the answer was wrong, or it stopped halfway. Weak power and too large a size are the usual causes.")
+        return 1
+    print(f"{float(score[2]):.2f} GFLOPS in {float(score[1]):.0f} s; the answer was checked and is right")
+    return 0
+
+
+# ── the boards themselves ────────────────────────────────────────────────────
+
+def setup(conf: Conf, argv: "list[str]") -> int:
+    skip = "--no-update" in argv
+    chosen = [conf.find(a) for a in argv if a != "--no-update"] or conf.boards
+    chosen.sort(key=lambda b: b not in conf.workers[:1])                # the head first: the others look into its folder
+    script = conf.text + "\n" + (ROOT / "setup/setup-node.sh").read_text()
+    command = f"sudo SKIP_UPDATE={int(skip)} bash -s"
+    first = [b for b in chosen if b in conf.workers[:1]]
+    code = on_all(first, command, script) if first else 0
+    rest = [b for b in chosen if b not in first]
+    return (on_all(rest, command, script) if rest else 0) or code
+
+
+def burn_in(conf: Conf, argv: "list[str]") -> int:
+    if argv[:1] == ["result"]:
+        return on_all(conf.boards, "tail -1 burn-in.txt 2>/dev/null || echo 'no burn-in yet'")
+    long = argv[0] if argv else "1h"
+    if not re.fullmatch(r"\d+[smh]", long):
+        raise ConfError("how long? Such as 20m or 1h")
+    code = on_all(conf.boards, f"bash -s {long}", (ROOT / "setup/burn-in.sh").read_text())
+    print(f"In {long}: ./cluster burn-in result. Meanwhile: ./cluster status")
+    return code
+
+
+def down(conf: Conf, argv: "list[str]", action: str) -> int:
+    sure = "--yes" in argv
+    chosen = [conf.find(a) for a in argv if a != "--yes"] or conf.boards
+    head = [b for b in chosen if b in conf.workers[:1]]
+    rest = [b for b in chosen if b not in head]
+    if not sure:
+        word = "Shut down" if action == "poweroff" else "Restart"
+        if input(f"{word} {', '.join(b.label for b in rest + head)}? Type yes: ").strip() != "yes":
+            print("Nothing was changed.")
+            return 1
+    for group in (rest, head):
+        everywhere(group, lambda b: b.run(f"sudo systemctl {action}")) if group else None
+        if action == "poweroff" and group:
+            waiting = list(group)
+            until = time.monotonic() + 60
+            while waiting and time.monotonic() < until:
+                time.sleep(2)
+                waiting = [b for b in waiting if b.run("true").returncode == 0]
+            print(f"off: {', '.join(b.label for b in group if b not in waiting) or 'none'}" + (f"; STILL ON: {', '.join(b.label for b in waiting)}" if waiting else ""))
+            if waiting:
+                return 1
+    if action == "poweroff":
+        print("Give the green lights ten seconds to stop, then you can pull the plug.")
+    return 0
+
+
+def lights(boards: "list[Board]", trigger: str) -> int:
+    return on_all(boards, f"echo {trigger} | sudo tee {LED} > /dev/null")
+
+
+def blink(board: Board) -> int:
+    print(f"{board.label}: the green light blinks for 20 seconds", flush=True)
+    return board.run(f"was=$(sed 's/.*\\[\\(.*\\)\\].*/\\1/' {LED}); echo timer | sudo tee {LED} > /dev/null; sleep 20; "
+                     f"echo \"$was\" | sudo tee {LED} > /dev/null").returncode
+
+
+def main(argv: "list[str]") -> int:
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    what, rest = argv[0], argv[1:]
+    conf = load()
+    if what == "status":
+        if rest == ["--watch"]:
+            while True:
+                print("\033[H\033[2J" if sys.stdout.isatty() else "", end="")
+                status(conf)
+                time.sleep(3)
+        return status(conf)
+    if what in ("all", "workers"):
+        if not rest:
+            raise ConfError(f"what should they run? Such as ./cluster {what} uptime")
+        return on_all(conf.boards if what == "all" else conf.workers, rest[0] if len(rest) == 1 else shlex.join(rest))
+    if what == "run":
+        return run(conf, rest)
+    if what == "farm":
+        return farm.main(conf, rest)
+    if what == "setup":
+        return setup(conf, rest)
+    if what == "burn-in":
+        return burn_in(conf, rest)
+    if what == "linpack":
+        return linpack(conf, rest)
+    if what == "blink" and len(rest) == 1:
+        return blink(conf.find(rest[0]))
+    if what == "lights" and rest and rest[0] in LIGHTS:
+        return lights(conf.boards, LIGHTS[rest[0]])
+    if what in ("off", "restart"):
+        return down(conf, rest, "poweroff" if what == "off" else "reboot")
+    print("I don't know that one. ./cluster --help lists them all.", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (ConfError, subprocess.CalledProcessError) as e:
+        sys.exit(f"Stopped: {e}")
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except BrokenPipeError:                             # piped into head
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())

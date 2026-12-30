@@ -1,0 +1,5 @@
+# Yours alone: your addresses and names, the OS image, whatever the boards made.
+/cluster.conf
+/image/
+/out/
+__pycache__/

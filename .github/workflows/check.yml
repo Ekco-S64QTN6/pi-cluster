@@ -1,0 +1,14 @@
+name: check
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q openmpi-bin python3-mpi4py python3-numpy shellcheck
+      - run: shellcheck -x setup/*.sh tools/*.sh tests/*.sh
+      - run: /usr/bin/python3 -m unittest discover tests
+      - run: PATH=/usr/bin:$PATH tests/programs.sh
