@@ -37,11 +37,11 @@ One core does 2.4 billion calculations a second (double precision, multiplying m
 
 | Boards | Size | Score |
 |:--|--:|--:|
-| Three Pi 3B, 12 cores | 13,400 | **9.46 GFLOPS** |
+| Three Pi 3B, 12 cores | 13,416 | **9.50 GFLOPS** |
 | The same, with one bad power cable | 13,400 | 7.73 GFLOPS |
 | Four Pi 3s, [somebody else's](https://magazine.raspberrypi.com/articles/benchmarking-raspberry-pi-cluster) | | 3.46 GFLOPS |
 
-9.46 GFLOPS is 9.46 billion calculations a second. On the [first TOP500 list, of June 1993](https://top500.org/lists/top500/list/1993/06/), that would have
+9.50 GFLOPS is 9.5 billion calculations a second. On the [first TOP500 list, of June 1993](https://top500.org/lists/top500/list/1993/06/), that would have
 been **25th in the world**, right behind two machines at Los Alamos and ahead of the ones at MIT. The Cray-2, the fastest
 computer there was in 1985, could do [1.9 at its very best](https://en.wikipedia.org/wiki/Cray-2). By 2006 the fastest was
 [30,000 times](https://top500.org/lists/top500/2006/11/highlights/) as fast as these three boards.

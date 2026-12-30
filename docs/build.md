@@ -1,7 +1,8 @@
 # Building it
 
-What we bought, how it goes together, and what went wrong with ours. Any Raspberry Pi from the 3 on works
-the same way; the numbers here are for four **Pi 3 Model B** (four cores at 1.2 GHz, 1 GB of memory).
+What we bought, how it goes together, and what went wrong with ours. Everything here is from four
+**Raspberry Pi 3 Model B** (four cores at 1.2 GHz, 1 GB of memory). A newer Pi goes together the same way, but wants more power and has
+other cables.
 
 ## Parts
 

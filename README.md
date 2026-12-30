@@ -1,12 +1,13 @@
 # pi-cluster
 
 **Four Raspberry Pis on a switch: how to build it, one command to drive it, programs that show what it can and can't do,
-and a long list of things to do with it.** Works with two boards or ten, any Pi from the 3 on.
+and a long list of things to do with it.** Two boards will do, and so will ten. Made and tested on the
+Pi 3B; nothing in it is tied to that board, and we'd like to hear how it does on a newer one.
 
 ![Two galaxies swing past each other, computed by three Raspberry Pis](docs/pictures/galaxies.jpg)
 
 *Four thousand stars, each pulling on every other. Three Pi 3Bs worked it out in 17 minutes, with
-[a program of 150 lines](programs/galaxies.py).*
+[a program of 110 lines](programs/galaxies.py).*
 
 Four of these boards cost about $140 and are slower than any laptop. What you get is something a laptop can't show you: a real
 cluster, built the way the big ones are, small enough to understand and cheap enough to unplug while it is running.

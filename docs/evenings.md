@@ -116,7 +116,7 @@ Every star pulls on every other star, so each core needs all the positions, all 
 With 300 stars, three boards hardly help: half of the time is spent talking. But twice as many stars means twice as much to tell and *four times* as much to
 work out. A big enough problem always wins. The people who measure supercomputers know that too: they choose the size that looks best.
 
-*Something to try:* `tools/galaxy-film.sh 1000 200` makes a short film in a few minutes; the picture on the front page is from one.
+*Something to try:* `tools/galaxy-film.sh 1000 200` makes a short film; the picture on the front page is from a longer one.
 
 ## 6. Does it help to compare notes?
 
